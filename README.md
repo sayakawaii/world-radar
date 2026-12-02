@@ -34,6 +34,8 @@ make release
 
 `install.sh` 是幂等的：停用 AgentCloud（只停不删）、创建 `worldradar` 用户和 `/var/lib/worldradar`、把 `.env` 里的密钥写进 `/etc/worldradar/env`（0600），然后替换二进制和 unit，并等待 `/healthz` 通过。unit 的内存上限是 200 MB（稳态约 25 MB），不碰 xray 和 hysteria。
 
+HTTPS：把 `WORLDRADAR_PUBLIC_URL` 设为 `https://<域名>`，`install.sh` 会安装 Caddy，由 Caddy 占用 80/443、自动申请和续期 Let's Encrypt 证书，并反代到 `127.0.0.1:8090` 上的 World Radar；用裸 IP 访问仍走 HTTP。域名只需要一条指向服务器的 AAAA（或 A）记录，Cloudflare 上要设为 DNS only。
+
 ```bash
 systemctl status worldradar
 journalctl -u worldradar -f

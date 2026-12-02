@@ -5,8 +5,10 @@
 # env file; later runs replace the binary and unit and leave the env alone
 # except for secrets supplied with the deploy.
 #
-# The host also runs xray on 443/23456 and hysteria on UDP. Nothing here
-# touches them; the only port involved is 80.
+# The host also runs xray on 23456 and hysteria on UDP; nothing here touches
+# them. When WORLDRADAR_PUBLIC_URL is https://<domain>, Caddy owns 80 and 443,
+# obtains the certificate and proxies to World Radar on 127.0.0.1:8090.
+# Otherwise World Radar listens on 80 itself.
 set -euo pipefail
 
 STAGE="${1:-/tmp/worldradar-stage}"
@@ -23,7 +25,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-for guarded in 443 23456; do
+for guarded in 23456; do
   if ! ss -ltn | awk '{print $4}' | grep -qE "(^|[:.])$guarded$"; then
     echo "warning: expected a listener on $guarded before deploying; continuing" >&2
   fi
@@ -39,12 +41,11 @@ elif systemctl is-active --quiet agentcloud 2>/dev/null; then
   systemctl stop agentcloud
 fi
 
-if ss -ltnp 2>/dev/null | awk '{print $4}' | grep -qE '(^|[:.])80$'; then
-  if ! systemctl is-active --quiet worldradar; then
-    echo "port 80 is still in use by something other than worldradar:" >&2
-    ss -ltnp | grep -E '(^|[:.])80\b' >&2
-    exit 1
-  fi
+holder="$(ss -ltnp 2>/dev/null | awk '$4 ~ /[:.]80$/' | grep -oE '\("[^"]+"' | tr -d '("' | head -1 || true)"
+if [[ -n "$holder" && "$holder" != worldradar && "$holder" != caddy ]]; then
+  echo "port 80 is in use by $holder:" >&2
+  ss -ltnp | grep -E '(^|[:.])80\b' >&2
+  exit 1
 fi
 
 # --- service account and directories -----------------------------------------
@@ -89,6 +90,36 @@ if [[ -f "$STAGE/secrets" ]]; then
   shred -u "$STAGE/secrets" 2>/dev/null || rm -f "$STAGE/secrets"
 fi
 
+env_get() { { grep -E "^$1=" "$ENV_FILE" || true; } | tail -1 | cut -d= -f2-; }
+
+# --- https via caddy ---------------------------------------------------------------
+domain=""
+public_url="$(env_get WORLDRADAR_PUBLIC_URL)"
+if [[ "$public_url" == https://* ]]; then
+  domain="${public_url#https://}"
+  domain="${domain%%/*}"
+  if ! command -v caddy >/dev/null; then
+    say "installing caddy"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q caddy >/dev/null
+  fi
+  set_env WORLDRADAR_ADDR 127.0.0.1:8090
+  say "writing /etc/caddy/Caddyfile for $domain"
+  cat > /etc/caddy/Caddyfile <<EOF
+# Managed by World Radar's install.sh.
+$domain {
+	@compressible not path /api/stream
+	encode @compressible zstd gzip
+	reverse_proxy 127.0.0.1:8090
+}
+
+# Requests by bare IP stay on plain HTTP.
+http:// {
+	reverse_proxy 127.0.0.1:8090
+}
+EOF
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+fi
+
 # --- binary and unit ------------------------------------------------------------
 say "installing the binary"
 install -o root -g root -m 0755 "$STAGE/worldradar" /usr/local/bin/.worldradar.new
@@ -99,19 +130,27 @@ install -o root -g root -m 0644 "$STAGE/worldradar.service" /etc/systemd/system/
 systemctl daemon-reload
 
 if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-  if ! ufw status | grep -qE '^80/tcp\s+ALLOW'; then
-    say "opening 80/tcp"
-    ufw allow 80/tcp
-  fi
+  for port in 80 ${domain:+443}; do
+    if ! ufw status | grep -qE "^$port/tcp\s+ALLOW"; then
+      say "opening $port/tcp"
+      ufw allow "$port/tcp"
+    fi
+  done
 fi
 
 # --- start ----------------------------------------------------------------------
 say "restarting the service"
 systemctl enable --quiet worldradar
 systemctl restart worldradar
+if [[ -n "$domain" ]]; then
+  systemctl enable --quiet caddy
+  systemctl restart caddy
+fi
 
+addr="$(env_get WORLDRADAR_ADDR)"
+[[ "$addr" == :* ]] && addr="127.0.0.1$addr"
 for i in $(seq 1 30); do
-  if curl -fsS --max-time 2 http://127.0.0.1/healthz >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 "http://$addr/healthz" >/dev/null 2>&1; then
     say "healthy after ${i}s"
     break
   fi
@@ -132,6 +171,7 @@ echo
 say "state after deploy"
 systemctl --no-pager --lines=0 status worldradar | head -3
 echo "  agentcloud: $(systemctl is-active agentcloud 2>/dev/null || true) / $(systemctl is-enabled agentcloud 2>/dev/null || true)"
+[[ -n "$domain" ]] && echo "  caddy:      $(systemctl is-active caddy) (https://$domain)"
 systemctl is-active xray >/dev/null 2>&1 && echo "  xray:       $(systemctl is-active xray)"
 systemctl is-active hysteria-server >/dev/null 2>&1 && echo "  hysteria:   $(systemctl is-active hysteria-server)"
 echo "  listeners:"
