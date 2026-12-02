@@ -1,0 +1,230 @@
+# World Radar default configuration. Embedded into the binary; point
+# WORLDRADAR_CONFIG at a copy of this file to override it on a host.
+
+fetch:
+  interval: 5m
+  # Items published earlier than this are recorded but never classified, so a
+  # first start does not spend tokens on yesterday's news.
+  max_age: 24h
+  per_source_limit: 30
+
+classify:
+  model: deepseek-chat
+  interval: 90s
+  batch_size: 15
+  # Hard ceiling on DeepSeek tokens per Beijing day. Past it, items are still
+  # collected but wait unclassified until the next day.
+  daily_token_cap: 1500000
+  # Upper bound on the unclassified backlog; older items beyond it are skipped.
+  max_backlog: 200
+  open_event_window: 48h
+
+market:
+  interval: 3m
+
+push:
+  # importance=5 always qualifies; importance>=4 qualifies with relevance>=2.
+  min_importance: 5
+  relevant_min_importance: 4
+  relevant_min_relevance: 2
+  daily_cap: 6
+  min_spacing: 20m
+  quiet_start: "23:00"
+  quiet_end: "07:30"
+  digest_at: "08:00"
+  digest_size: 5
+
+retention: 720h
+
+sources:
+  # --- World affairs
+  - id: bbc-world
+    name: BBC World
+    kind: rss
+    url: http://feeds.bbci.co.uk/news/world/rss.xml
+    hint: world
+  - id: aljazeera
+    name: Al Jazeera
+    kind: rss
+    url: https://www.aljazeera.com/xml/rss/all.xml
+    hint: world
+  - id: nyt-world
+    name: NYT World
+    kind: rss
+    url: https://rss.nytimes.com/services/xml/rss/nyt/World.xml
+    hint: world
+  - id: ft-world
+    name: FT World
+    kind: rss
+    url: https://www.ft.com/world?format=rss
+    hint: world
+  - id: un-news
+    name: UN News
+    kind: rss
+    url: https://news.un.org/feed/subscribe/en/news/all/rss.xml
+    hint: world
+  - id: nhk-intl
+    name: NHK 国際
+    kind: rss
+    url: https://www3.nhk.or.jp/rss/news/cat6.xml
+    hint: world
+  - id: scmp-china
+    name: SCMP China
+    kind: rss
+    url: https://www.scmp.com/rss/91/feed
+    hint: world
+  - id: npr-world
+    name: NPR World
+    kind: rss
+    url: https://feeds.npr.org/1004/rss.xml
+    hint: world
+  - id: gnews-world
+    name: Google News World
+    kind: rss
+    url: https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en
+    hint: world
+    limit: 20
+
+  # --- Capital and markets
+  - id: gnews-business
+    name: Google News Business
+    kind: rss
+    url: https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en
+    hint: capital
+    limit: 20
+  - id: cnbc-markets
+    name: CNBC Markets
+    kind: rss
+    url: https://www.cnbc.com/id/10000664/device/rss/rss.html
+    hint: capital
+  - id: cnbc-world
+    name: CNBC World Economy
+    kind: rss
+    url: https://www.cnbc.com/id/100727362/device/rss/rss.html
+    hint: capital
+  - id: marketwatch
+    name: MarketWatch
+    kind: rss
+    url: https://feeds.content.dowjones.io/public/rss/mw_topstories
+    hint: capital
+  - id: wsj-markets
+    name: WSJ Markets
+    kind: rss
+    url: https://feeds.a.dj.com/rss/RSSMarketsMain.xml
+    hint: capital
+  - id: scmp-business
+    name: SCMP Business
+    kind: rss
+    url: https://www.scmp.com/rss/92/feed
+    hint: capital
+  - id: fed
+    name: Federal Reserve
+    kind: rss
+    url: https://www.federalreserve.gov/feeds/press_all.xml
+    hint: capital
+  - id: ecb
+    name: ECB
+    kind: rss
+    url: https://www.ecb.europa.eu/rss/press.html
+    hint: capital
+  - id: wscn
+    name: 华尔街见闻
+    kind: wscn
+    url: https://api-one-wscn.awtmt.com/apiv1/content/lives?channel=global-channel&limit=50
+    hint: capital
+    min_score: 2
+  - id: gnews-pbc
+    name: 人民银行（Google News）
+    kind: rss
+    url: https://news.google.com/rss/search?q=%E4%B8%AD%E5%9B%BD%E4%BA%BA%E6%B0%91%E9%93%B6%E8%A1%8C+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+    hint: capital
+    limit: 10
+  - id: southbound
+    name: 南向资金（东方财富）
+    kind: southbound
+    url: https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_MUTUAL_DEAL_HISTORY&columns=ALL&sortColumns=TRADE_DATE&sortTypes=-1&pageSize=3&filter=(MUTUAL_TYPE%3D%22006%22)
+    hint: capital
+
+  # --- Tech, semiconductors and AI networking
+  - id: gnews-semi
+    name: Google News 半导体
+    kind: rss
+    url: https://news.google.com/rss/search?q=semiconductor+OR+%22export+controls%22+OR+nvidia+OR+broadcom+OR+%22AI+data+center%22+when:2d&hl=en-US&gl=US&ceid=US:en
+    hint: tech
+    limit: 20
+  - id: techcrunch
+    name: TechCrunch
+    kind: rss
+    url: https://techcrunch.com/feed/
+    hint: tech
+  - id: the-register
+    name: The Register
+    kind: rss
+    url: https://www.theregister.com/headlines.atom
+    hint: tech
+  - id: tomshardware
+    name: Tom's Hardware
+    kind: rss
+    url: https://www.tomshardware.com/feeds/all
+    hint: tech
+    limit: 15
+  - id: semianalysis
+    name: SemiAnalysis
+    kind: rss
+    url: https://www.semianalysis.com/feed
+    hint: tech
+    limit: 10
+  - id: lightreading
+    name: Light Reading
+    kind: rss
+    url: https://www.lightreading.com/rss.xml
+    hint: tech
+    limit: 15
+  - id: dcd
+    name: DatacenterDynamics
+    kind: rss
+    url: https://www.datacenterdynamics.com/en/rss/
+    hint: tech
+
+  # --- China policy signals
+  - id: gnews-statecouncil
+    name: 国务院（Google News）
+    kind: rss
+    url: https://news.google.com/rss/search?q=site:gov.cn+%E5%9B%BD%E5%8A%A1%E9%99%A2+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+    hint: policy
+    limit: 15
+  - id: gnews-ministries
+    name: 部委发布（Google News）
+    kind: rss
+    url: https://news.google.com/rss/search?q=%E4%BD%8F%E5%BB%BA%E9%83%A8+OR+%E8%AF%81%E7%9B%91%E4%BC%9A+OR+%E5%8F%91%E6%94%B9%E5%A7%94+OR+%E5%9B%BD%E5%AE%B6%E7%BB%9F%E8%AE%A1%E5%B1%80+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+    hint: policy
+    limit: 15
+  - id: stats-gov
+    name: 国家统计局
+    kind: rss
+    url: https://www.stats.gov.cn/sj/zxfb/rss.xml
+    hint: policy
+    limit: 10
+
+  # --- Disasters
+  - id: usgs
+    name: USGS 地震
+    kind: usgs
+    url: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson
+    hint: disaster
+    min_mag: 5.8
+
+markets:
+  - { symbol: "^GSPC", name: "标普500" }
+  - { symbol: "^IXIC", name: "纳指" }
+  - { symbol: "000001.SS", name: "上证" }
+  - { symbol: "^HSI", name: "恒生" }
+  - { symbol: "^N225", name: "日经" }
+  - { symbol: "DX-Y.NYB", name: "美元指数" }
+  - { symbol: "CNY=X", name: "美元/人民币" }
+  - { symbol: "GC=F", name: "黄金" }
+  - { symbol: "BZ=F", name: "布伦特" }
+  - { symbol: "^TNX", name: "美10Y" }
+  - { symbol: "BTC-USD", name: "比特币" }
+  - { symbol: "NVDA", name: "NVDA" }
+  - { symbol: "AVGO", name: "AVGO" }

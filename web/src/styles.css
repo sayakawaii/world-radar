@@ -1,0 +1,112 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+  background: #02070b;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* CRT: scanlines and a soft vignette over everything, never intercepting input. */
+.crt::after {
+  content: '';
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background:
+    repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at center, transparent 60%, rgba(0, 0, 0, 0.45) 100%);
+}
+
+.glow {
+  text-shadow: 0 0 6px rgba(34, 228, 255, 0.55);
+}
+
+@layer components {
+  .toggle {
+    @apply rounded-sm border border-line px-2 py-0.5 text-[11px] text-cyan-dim transition-colors hover:border-cyan hover:text-cyan;
+  }
+  .toggle-on {
+    @apply border-cyan text-cyan;
+    box-shadow: 0 0 8px rgba(34, 228, 255, 0.25) inset;
+  }
+  .tab {
+    @apply shrink-0 rounded-sm px-2.5 py-1 text-[12px] text-cyan-dim transition-colors hover:text-cyan;
+  }
+  .tab-on {
+    @apply bg-cyan/10 text-cyan;
+    box-shadow: 0 -2px 0 #22e4ff inset;
+  }
+  .seg {
+    @apply rounded-sm border border-line px-1.5 text-[10px] text-cyan-dim;
+  }
+  .seg-on {
+    @apply border-cyan text-cyan;
+  }
+  .card {
+    @apply block rounded-sm border border-line/70 bg-panel/60 px-2.5 py-2 transition-colors hover:border-cyan-dim;
+  }
+  .card-selected {
+    @apply border-cyan bg-cyan/5;
+    box-shadow: 0 0 12px rgba(34, 228, 255, 0.15);
+  }
+  .card-top {
+    border-left: 2px solid #ff3b5c;
+  }
+  .map-btn {
+    @apply flex h-7 w-7 items-center justify-center rounded-sm border border-line bg-ink/80 text-sm text-cyan-dim hover:border-cyan hover:text-cyan;
+  }
+  .detail-backdrop {
+    @apply fixed inset-0 z-40 flex items-end justify-center bg-black/50 md:items-stretch md:justify-end;
+  }
+  .detail {
+    @apply flex max-h-[82dvh] w-full flex-col border-t border-cyan-dim bg-panel md:max-h-none md:w-[480px] md:border-l md:border-t-0;
+    box-shadow: 0 0 30px rgba(34, 228, 255, 0.12);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .toast {
+    @apply fixed left-1/2 top-12 z-40 w-[92%] max-w-md -translate-x-1/2 border border-alert bg-panel/95 px-3 py-2;
+    box-shadow: 0 0 20px rgba(255, 59, 92, 0.35);
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: #0b3442;
+}
+
+.ticker {
+  padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+}
+.ticker-track {
+  animation: ticker 60s linear infinite;
+}
+.ticker:hover .ticker-track {
+  animation-play-state: paused;
+}
+@keyframes ticker {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}

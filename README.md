@@ -1,0 +1,56 @@
+# World Radar
+
+世界信息实时雷达：定时抓取 31 个国际新闻、财经、科技和中国政策信息源，用 DeepSeek 去重、聚合、打分、定位，在黑客风格的世界地图上实时展示；高分事件通过 Bark 推送到 iPhone，有频率上限。
+
+单个 Go 二进制（前端已内嵌），SQLite 存储，无其他依赖。线上地址：<http://64.176.54.200/>
+
+## 数据流
+
+1. **抓取**（每 5 分钟）：RSS/Atom、华尔街见闻快讯（只取其自带重要度 ≥2 的条目）、USGS 5.8 级以上地震、东方财富南向资金。URL 去重，加标题相似度去重（英文按词、中文按字二元组，Jaccard ≥ 0.6）。超过 24 小时的条目只收录、不分级。
+2. **分级**（每 90 秒，或抓到新条目后立即）：每批 15 条发给 DeepSeek，同时附上 48 小时内的进行中事件，让模型判断归入已有事件、并入本批前面的某条，或新建事件。输出中文标题和摘要、类别、重要度 1–5、与我相关度 0–3、地点、市场影响、机制解读、事实还是观点、资金流向。经纬度用内置国家中心点表校验。每日 token 上限 150 万。
+3. **推送**：重要度 5，或重要度 ≥4 且相关度 ≥2，才会推送。同一事件只推一次，分数升级才再推。每天最多 6 条，间隔至少 20 分钟（5 分事件不受间隔限制），排队中的事件合并成一条。北京时间 23:00–07:30 只推 5 分事件。每天 08:00 推一条静默早报。
+4. **前端**：SSE 实时更新。地图上是事件点和资金流向弧线（过去 24 小时金额最大的 15 条，手机 8 条，同一起止地合并）。信息流可按分类、重要度筛选。行情条来自 Yahoo Finance。
+
+规则和信息源都在 [`config/config.yaml`](config/config.yaml)；在服务器上用 `WORLDRADAR_CONFIG` 指向一份副本即可覆盖。
+
+## 开发
+
+```bash
+cp .env.example .env     # 填入 DEEPSEEK_API_KEY、BARK_KEY
+make all                 # 前端 + 服务端
+make run                 # http://localhost:8090
+make dev                 # Vite 热更新（5174），API 代理到 8090
+make check               # vet、gofmt、测试
+```
+
+如果本机访问外网要经过代理，在 `.env` 里设置 `HTTPS_PROXY` / `HTTP_PROXY`（支持 `socks5://`）。
+
+## 部署
+
+```bash
+make release
+./deploy/deploy.sh root@<host>       # SSH 需要走代理时，设置 SSH_PROXY 为 ProxyCommand
+```
+
+`install.sh` 是幂等的：停用 AgentCloud（只停不删）、创建 `worldradar` 用户和 `/var/lib/worldradar`、把 `.env` 里的密钥写进 `/etc/worldradar/env`（0600），然后替换二进制和 unit，并等待 `/healthz` 通过。unit 的内存上限是 200 MB（稳态约 25 MB），不碰 xray 和 hysteria。
+
+```bash
+systemctl status worldradar
+journalctl -u worldradar -f
+curl -s localhost/api/stats
+set -a; . /etc/worldradar/env; set +a; worldradar -test-push   # 发一条测试推送
+```
+
+恢复 AgentCloud：`systemctl disable --now worldradar && systemctl enable --now agentcloud`。
+
+## API
+
+| 路径 | 说明 |
+| --- | --- |
+| `GET /api/events?hours=48&min=2&rel=0&category=&limit=200` | 事件列表 |
+| `GET /api/events/{id}` | 事件详情，含原始报道 |
+| `GET /api/flows?hours=24&limit=15` | 合并后的资金弧线；`merge=0` 返回逐条资金事件 |
+| `GET /api/markets` | 行情 |
+| `GET /api/sources` | 信息源健康状态 |
+| `GET /api/stats` | 计数、token 用量、推送次数 |
+| `GET /api/stream` | SSE：`event.new`、`event.update`、`markets` |

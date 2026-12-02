@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Installs or upgrades World Radar on this host. Runs as root, on the server.
+#
+# Idempotent. On first run it creates the service user, data directory and
+# env file; later runs replace the binary and unit and leave the env alone
+# except for secrets supplied with the deploy.
+#
+# The host also runs xray on 443/23456 and hysteria on UDP. Nothing here
+# touches them; the only port involved is 80.
+set -euo pipefail
+
+STAGE="${1:-/tmp/worldradar-stage}"
+SERVICE_USER=worldradar
+DATA_DIR=/var/lib/worldradar
+CONF_DIR=/etc/worldradar
+ENV_FILE="$CONF_DIR/env"
+PUBLIC_URL="${PUBLIC_URL:-http://$(hostname -I | awk '{print $1}')}"
+
+say() { printf '\033[36m==>\033[0m %s\n' "$*"; }
+
+if [[ $EUID -ne 0 ]]; then
+  echo "install.sh must run as root" >&2
+  exit 1
+fi
+
+for guarded in 443 23456; do
+  if ! ss -ltn | awk '{print $4}' | grep -qE "(^|[:.])$guarded$"; then
+    echo "warning: expected a listener on $guarded before deploying; continuing" >&2
+  fi
+done
+
+# --- hand port 80 over from AgentCloud ---------------------------------------
+# AgentCloud is stopped and disabled, not removed: the disk has room and its
+# data stays restorable.
+if systemctl list-unit-files agentcloud.service >/dev/null 2>&1 && systemctl is-enabled --quiet agentcloud 2>/dev/null; then
+  say "stopping and disabling agentcloud"
+  systemctl disable --now agentcloud
+elif systemctl is-active --quiet agentcloud 2>/dev/null; then
+  systemctl stop agentcloud
+fi
+
+if ss -ltnp 2>/dev/null | awk '{print $4}' | grep -qE '(^|[:.])80$'; then
+  if ! systemctl is-active --quiet worldradar; then
+    echo "port 80 is still in use by something other than worldradar:" >&2
+    ss -ltnp | grep -E '(^|[:.])80\b' >&2
+    exit 1
+  fi
+fi
+
+# --- service account and directories -----------------------------------------
+if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+  say "creating the $SERVICE_USER system user"
+  useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR"
+install -d -o root -g root -m 0750 "$CONF_DIR"
+
+# --- env file -------------------------------------------------------------------
+if [[ ! -f "$ENV_FILE" ]]; then
+  say "creating $ENV_FILE"
+  cat > "$ENV_FILE" <<EOF
+# World Radar runtime configuration. Mode 0600, read by systemd as root.
+WORLDRADAR_ADDR=:80
+WORLDRADAR_DATA_DIR=$DATA_DIR
+WORLDRADAR_PUBLIC_URL=$PUBLIC_URL
+DEEPSEEK_API_KEY=
+BARK_KEY=
+EOF
+fi
+chmod 0600 "$ENV_FILE"
+chown root:root "$ENV_FILE"
+
+# Secrets arrive as a 0600 file in the stage, never on a command line.
+set_env() {
+  local key="$1" value="$2"
+  if grep -qE "^$key=" "$ENV_FILE"; then
+    sed -i "s|^$key=.*|$key=$value|" "$ENV_FILE"
+  else
+    echo "$key=$value" >> "$ENV_FILE"
+  fi
+}
+if [[ -f "$STAGE/secrets" ]]; then
+  while IFS='=' read -r key value; do
+    [[ -z "$key" || -z "$value" ]] && continue
+    case "$key" in
+      DEEPSEEK_API_KEY|BARK_KEY|WORLDRADAR_PUBLIC_URL) say "setting $key"; set_env "$key" "$value" ;;
+    esac
+  done < "$STAGE/secrets"
+  shred -u "$STAGE/secrets" 2>/dev/null || rm -f "$STAGE/secrets"
+fi
+
+# --- binary and unit ------------------------------------------------------------
+say "installing the binary"
+install -o root -g root -m 0755 "$STAGE/worldradar" /usr/local/bin/.worldradar.new
+mv /usr/local/bin/.worldradar.new /usr/local/bin/worldradar
+
+say "installing the systemd unit"
+install -o root -g root -m 0644 "$STAGE/worldradar.service" /etc/systemd/system/worldradar.service
+systemctl daemon-reload
+
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  if ! ufw status | grep -qE '^80/tcp\s+ALLOW'; then
+    say "opening 80/tcp"
+    ufw allow 80/tcp
+  fi
+fi
+
+# --- start ----------------------------------------------------------------------
+say "restarting the service"
+systemctl enable --quiet worldradar
+systemctl restart worldradar
+
+for i in $(seq 1 30); do
+  if curl -fsS --max-time 2 http://127.0.0.1/healthz >/dev/null 2>&1; then
+    say "healthy after ${i}s"
+    break
+  fi
+  if ! systemctl is-active --quiet worldradar; then
+    echo "the service failed to start:" >&2
+    journalctl -u worldradar -n 40 --no-pager >&2
+    exit 1
+  fi
+  sleep 1
+  if [[ $i -eq 30 ]]; then
+    echo "the service is running but never became healthy:" >&2
+    journalctl -u worldradar -n 40 --no-pager >&2
+    exit 1
+  fi
+done
+
+echo
+say "state after deploy"
+systemctl --no-pager --lines=0 status worldradar | head -3
+echo "  agentcloud: $(systemctl is-active agentcloud 2>/dev/null || true) / $(systemctl is-enabled agentcloud 2>/dev/null || true)"
+systemctl is-active xray >/dev/null 2>&1 && echo "  xray:       $(systemctl is-active xray)"
+systemctl is-active hysteria-server >/dev/null 2>&1 && echo "  hysteria:   $(systemctl is-active hysteria-server)"
+echo "  listeners:"
+ss -ltnp | awk 'NR>1 {printf "    %s  %s\n", $4, $6}' | sed 's/users:(//; s/)$//'
+echo "  memory: $(systemctl show worldradar -p MemoryCurrent --value | awk '{printf "%.1f MB", $1/1048576}') of $(systemctl show worldradar -p MemoryMax --value | awk '{printf "%.0f MB", $1/1048576}')"
