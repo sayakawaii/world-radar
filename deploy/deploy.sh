@@ -40,7 +40,7 @@ trap 'rm -f "$secrets"' EXIT
 {
   [[ -n "${DEEPSEEK_API_KEY:-}" ]] && echo "DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY"
   [[ -n "${BARK_KEY:-}" ]] && echo "BARK_KEY=$BARK_KEY"
-  echo "WORLDRADAR_PUBLIC_URL=${DEPLOY_PUBLIC_URL:-http://$host}"
+  echo "WORLDRADAR_PUBLIC_URL=${DEPLOY_PUBLIC_URL:-${WORLDRADAR_PUBLIC_URL:-http://$host}}"
 } > "$secrets"
 
 say "target $TARGET"
