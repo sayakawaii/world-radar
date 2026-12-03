@@ -103,8 +103,22 @@ if [[ "$public_url" == https://* ]]; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q caddy >/dev/null
   fi
   set_env WORLDRADAR_ADDR 127.0.0.1:8090
-  say "writing /etc/caddy/Caddyfile for $domain"
-  cat > /etc/caddy/Caddyfile <<EOF
+  # Other apps on this host (comm-coach) add their own sites/*.caddy, so the
+  # root Caddyfile only imports and this script only owns radar.caddy.
+  install -d -o root -g root -m 0755 /etc/caddy/sites
+  if ! grep -qxF 'import /etc/caddy/sites/*.caddy' /etc/caddy/Caddyfile 2>/dev/null; then
+    if [[ -s /etc/caddy/Caddyfile ]] && ! grep -q "Managed by World Radar" /etc/caddy/Caddyfile; then
+      say "keeping the existing Caddyfile as sites/legacy.caddy"
+      cp /etc/caddy/Caddyfile /etc/caddy/sites/legacy.caddy
+    fi
+    say "switching /etc/caddy/Caddyfile to import sites/*.caddy"
+    cat > /etc/caddy/Caddyfile <<'EOF'
+# Each app on this host writes its own file under /etc/caddy/sites/.
+import /etc/caddy/sites/*.caddy
+EOF
+  fi
+  say "writing /etc/caddy/sites/radar.caddy for $domain"
+  cat > /etc/caddy/sites/radar.caddy <<EOF
 # Managed by World Radar's install.sh.
 $domain {
 	@compressible not path /api/stream
@@ -144,7 +158,8 @@ systemctl enable --quiet worldradar
 systemctl restart worldradar
 if [[ -n "$domain" ]]; then
   systemctl enable --quiet caddy
-  systemctl restart caddy
+  # Reload keeps the other sites' connections and certificates in place.
+  systemctl reload caddy 2>/dev/null || systemctl restart caddy
 fi
 
 addr="$(env_get WORLDRADAR_ADDR)"
