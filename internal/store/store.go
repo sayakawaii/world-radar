@@ -62,6 +62,17 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_updated ON events(last_updated);
 
+-- Per-user relevance and push state. events.relevance mirrors the primary
+-- user's row; events.pushed_level is legacy.
+CREATE TABLE IF NOT EXISTS event_rel (
+  event_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  relevance INTEGER NOT NULL DEFAULT 0,
+  pushed_level INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (event_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS event_rel_user ON event_rel(user_id, relevance);
+
 CREATE TABLE IF NOT EXISTS flows (
   id INTEGER PRIMARY KEY,
   event_id INTEGER NOT NULL,
@@ -130,7 +141,46 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) migrate() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM pragma_table_info('pushes') WHERE name = 'user_id'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := s.db.Exec(`ALTER TABLE pushes ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS pushes_user_at ON pushes(user_id, at)`)
+	return err
+}
+
+// AdoptLegacy assigns single-reader data (relevance, push state, push log,
+// digest day) to the given user. Idempotent.
+func (s *Store) AdoptLegacy(ctx context.Context, user string) error {
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT OR IGNORE INTO event_rel (event_id, user_id, relevance, pushed_level)
+			SELECT id, ?, relevance, pushed_level FROM events`, []any{user}},
+		{`UPDATE pushes SET user_id = ? WHERE user_id = ''`, []any{user}},
+		{`INSERT OR IGNORE INTO kv (k, v) SELECT ?, v FROM kv WHERE k = 'digest_day'`, []any{"digest_day:" + user}},
+	}
+	for _, st := range stmts {
+		if _, err := s.db.ExecContext(ctx, st.q, st.args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -242,6 +292,15 @@ func (s *Store) PendingCount(ctx context.Context) (int, error) {
 const eventCols = `id, title, summary, category, importance, relevance, country, city, lat, lon, has_geo,
 	market_impact, mechanism, nature, first_seen, last_updated, item_count, pushed_level`
 
+// eventColsE is eventCols qualified with the alias e, for joins.
+var eventColsE = func() string {
+	cols := strings.Split(eventCols, ",")
+	for i, c := range cols {
+		cols[i] = "e." + strings.TrimSpace(c)
+	}
+	return strings.Join(cols, ", ")
+}()
+
 func scanEvent(sc interface{ Scan(...any) error }) (model.Event, error) {
 	var e model.Event
 	var hasGeo int
@@ -263,7 +322,52 @@ func (s *Store) CreateEvent(ctx context.Context, e *model.Event) error {
 	}
 	e.ID, _ = res.LastInsertId()
 	e.ItemCount = 1
+	return s.saveRel(ctx, e)
+}
+
+func (s *Store) saveRel(ctx context.Context, e *model.Event) error {
+	for u, r := range e.Rel {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO event_rel (event_id, user_id, relevance) VALUES (?,?,?)
+			ON CONFLICT(event_id, user_id) DO UPDATE SET relevance = excluded.relevance`, e.ID, u, r); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// loadRel fills Rel and Pushed for a set of events.
+func (s *Store) loadRel(ctx context.Context, evs []model.Event) error {
+	if len(evs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(evs))
+	idx := make(map[int64]int, len(evs))
+	for i, e := range evs {
+		ids[i] = fmt.Sprint(e.ID)
+		idx[e.ID] = i
+		evs[i].Rel, evs[i].Pushed = map[string]int{}, map[string]int{}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT event_id, user_id, relevance, pushed_level FROM event_rel
+		WHERE event_id IN (`+strings.Join(ids, ",")+`)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var u string
+		var rel, pushed int
+		if err := rows.Scan(&id, &u, &rel, &pushed); err != nil {
+			return err
+		}
+		if i, ok := idx[id]; ok {
+			evs[i].Rel[u] = rel
+			if pushed > 0 {
+				evs[i].Pushed[u] = pushed
+			}
+		}
+	}
+	return rows.Err()
 }
 
 // UpdateEvent rewrites the descriptive fields of an event after a merge.
@@ -273,11 +377,15 @@ func (s *Store) UpdateEvent(ctx context.Context, e *model.Event) error {
 		item_count=? WHERE id=?`,
 		e.Title, e.Summary, e.Category, e.Importance, e.Relevance, e.Country, e.City, e.Lat, e.Lon,
 		boolInt(e.HasGeo), e.MarketImpact, e.Mechanism, e.Nature, e.LastUpdated, e.ItemCount, e.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.saveRel(ctx, e)
 }
 
-func (s *Store) SetPushedLevel(ctx context.Context, id int64, level int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE events SET pushed_level = ? WHERE id = ?`, level, id)
+func (s *Store) SetPushedLevel(ctx context.Context, id int64, user string, level int) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO event_rel (event_id, user_id, pushed_level) VALUES (?,?,?)
+		ON CONFLICT(event_id, user_id) DO UPDATE SET pushed_level = excluded.pushed_level`, id, user, level)
 	return err
 }
 
@@ -309,27 +417,48 @@ func (s *Store) GetEvent(ctx context.Context, id int64) (*model.Event, error) {
 	if len(flows) > 0 {
 		e.Flow = &flows[0]
 	}
-	return &e, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	one := []model.Event{e}
+	if err := s.loadRel(ctx, one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
 }
 
 // OpenEvents returns events updated since the given time, highest first, for
 // the classifier to merge new items into.
 func (s *Store) OpenEvents(ctx context.Context, since int64, limit int) ([]model.Event, error) {
-	return s.queryEvents(ctx, `SELECT `+eventCols+` FROM events WHERE last_updated >= ?
+	evs, err := s.queryEvents(ctx, `SELECT `+eventCols+` FROM events WHERE last_updated >= ?
 		ORDER BY importance DESC, last_updated DESC LIMIT ?`, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	return evs, s.loadRel(ctx, evs)
 }
 
 type EventFilter struct {
 	Since         int64
 	MinImportance int
-	MinRelevance  int
-	Category      string
-	Limit         int
+	// MinRelevance applies to User's relevance, or to the primary user's
+	// when User is empty.
+	MinRelevance int
+	User         string
+	Category     string
+	Limit        int
 }
 
 func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]model.Event, error) {
-	q := `SELECT ` + eventCols + ` FROM events WHERE last_updated >= ? AND importance >= ? AND relevance >= ?`
-	args := []any{f.Since, f.MinImportance, f.MinRelevance}
+	q := `SELECT ` + eventCols + ` FROM events WHERE last_updated >= ? AND importance >= ?`
+	args := []any{f.Since, f.MinImportance}
+	if f.User != "" && f.MinRelevance > 0 {
+		q += ` AND id IN (SELECT event_id FROM event_rel WHERE user_id = ? AND relevance >= ?)`
+		args = append(args, f.User, f.MinRelevance)
+	} else if f.MinRelevance > 0 {
+		q += ` AND relevance >= ?`
+		args = append(args, f.MinRelevance)
+	}
 	if f.Category != "" {
 		q += ` AND category = ?`
 		args = append(args, f.Category)
@@ -378,13 +507,26 @@ func (s *Store) attachSummaries(ctx context.Context, evs []model.Event) error {
 			evs[j].Flow = &f
 		}
 	}
-	return nil
+	return s.loadRel(ctx, evs)
 }
 
-// TopEvents returns the highest-ranked events in a window, for the digest.
-func (s *Store) TopEvents(ctx context.Context, since int64, n int) ([]model.Event, error) {
-	return s.queryEvents(ctx, `SELECT `+eventCols+` FROM events WHERE first_seen >= ?
-		ORDER BY importance DESC, relevance DESC, item_count DESC LIMIT ?`, since, n)
+// TopEvents returns a user's highest-ranked events in a window, for the
+// digest. By relevance, it keeps events relevant to the user (2+) and world
+// top events, most relevant first; otherwise it ranks by importance.
+func (s *Store) TopEvents(ctx context.Context, user string, since int64, n int, byRelevance bool) ([]model.Event, error) {
+	q := `SELECT ` + eventColsE + ` FROM events e
+		LEFT JOIN event_rel r ON r.event_id = e.id AND r.user_id = ? WHERE e.first_seen >= ?`
+	if byRelevance {
+		q += ` AND (COALESCE(r.relevance, 0) >= 2 OR e.importance >= 5)
+			ORDER BY COALESCE(r.relevance, 0) DESC, e.importance DESC, e.item_count DESC LIMIT ?`
+	} else {
+		q += ` ORDER BY e.importance DESC, COALESCE(r.relevance, 0) DESC, e.item_count DESC LIMIT ?`
+	}
+	evs, err := s.queryEvents(ctx, q, user, since, n)
+	if err != nil {
+		return nil, err
+	}
+	return evs, s.loadRel(ctx, evs)
 }
 
 func (s *Store) queryEvents(ctx context.Context, q string, args ...any) ([]model.Event, error) {
@@ -413,7 +555,8 @@ type Stats struct {
 	PushesToday int `json:"pushes_today"`
 }
 
-func (s *Store) Stats(ctx context.Context, now time.Time, day string, dayStart int64) (Stats, error) {
+// Stats counts today's alerts for the user, or for everyone if user is empty.
+func (s *Store) Stats(ctx context.Context, now time.Time, day string, dayStart int64, user string) (Stats, error) {
 	var st Stats
 	since := now.Add(-24 * time.Hour).Unix()
 	err := s.db.QueryRowContext(ctx, `SELECT
@@ -422,8 +565,8 @@ func (s *Store) Stats(ctx context.Context, now time.Time, day string, dayStart i
 		(SELECT COUNT(1) FROM items WHERE fetched_at >= ?),
 		(SELECT COUNT(1) FROM items WHERE status = 'new'),
 		(SELECT COALESCE(SUM(tokens),0) FROM token_usage WHERE day = ?),
-		(SELECT COUNT(1) FROM pushes WHERE at >= ? AND kind = 'alert')`,
-		since, since, since, day, dayStart).Scan(&st.Events24h, &st.Important, &st.Items24h, &st.Pending,
+		(SELECT COUNT(1) FROM pushes WHERE at >= ? AND kind = 'alert' AND (? = '' OR user_id = ?))`,
+		since, since, since, day, dayStart, user, user).Scan(&st.Events24h, &st.Important, &st.Items24h, &st.Pending,
 		&st.TokensToday, &st.PushesToday)
 	return st, err
 }
@@ -519,19 +662,20 @@ func (s *Store) Sources(ctx context.Context) ([]model.SourceHealth, error) {
 
 // ---- pushes, tokens, kv
 
-func (s *Store) RecordPush(ctx context.Context, at int64, kind, title string, eventIDs []int64) error {
+func (s *Store) RecordPush(ctx context.Context, user string, at int64, kind, title string, eventIDs []int64) error {
 	ids := make([]string, len(eventIDs))
 	for i, id := range eventIDs {
 		ids[i] = fmt.Sprint(id)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pushes (at, kind, title, event_ids) VALUES (?,?,?,?)`,
-		at, kind, title, strings.Join(ids, ","))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pushes (user_id, at, kind, title, event_ids) VALUES (?,?,?,?,?)`,
+		user, at, kind, title, strings.Join(ids, ","))
 	return err
 }
 
-// PushTimes returns the times of alert pushes since the given time.
-func (s *Store) PushTimes(ctx context.Context, since int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT at FROM pushes WHERE at >= ? AND kind = 'alert' ORDER BY at`, since)
+// PushTimes returns the times of a user's alert pushes since the given time.
+func (s *Store) PushTimes(ctx context.Context, user string, since int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT at FROM pushes WHERE user_id = ? AND at >= ? AND kind = 'alert'
+		ORDER BY at`, user, since)
 	if err != nil {
 		return nil, err
 	}
@@ -585,6 +729,9 @@ func (s *Store) Prune(ctx context.Context, cutoff int64) error {
 		if _, err := s.db.ExecContext(ctx, q, cutoff); err != nil {
 			return err
 		}
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM event_rel WHERE event_id NOT IN (SELECT id FROM events)`); err != nil {
+		return err
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM token_usage WHERE day < ?`,
 		time.Unix(cutoff, 0).In(time.FixedZone("CST", 8*3600)).Format("2006-01-02"))

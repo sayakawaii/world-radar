@@ -32,6 +32,7 @@ export interface RadarEvent {
   category: Category
   importance: number
   relevance: number
+  rel?: Record<string, number>
   country: string
   city: string
   lat: number
@@ -91,14 +92,24 @@ async function get<T>(path: string): Promise<T> {
   return r.json() as Promise<T>
 }
 
+export interface User {
+  id: string
+  name: string
+}
+
 export const api = {
   events: (min: number) => get<RadarEvent[]>(`/api/events?hours=48&min=${min}&limit=300`),
   event: (id: number) => get<RadarEvent>(`/api/events/${id}`),
   arcs: (limit: number) => get<FlowArc[]>(`/api/flows?hours=24&limit=${limit}`),
   flows: () => get<Flow[]>(`/api/flows?hours=72&merge=0`),
   markets: () => get<Quote[]>('/api/markets'),
-  stats: () => get<Stats>('/api/stats'),
+  stats: (user: string) => get<Stats>(`/api/stats?u=${encodeURIComponent(user)}`),
+  users: () => get<User[]>('/api/users'),
 }
+
+// relOf is the event's relevance to a user; events from before per-user
+// scoring only carry the primary user's.
+export const relOf = (ev: RadarEvent, user: string) => ev.rel?.[user] ?? 0
 
 export const CATEGORY: Record<Category, { zh: string; color: string }> = {
   conflict: { zh: '局势', color: '#ff3b5c' },

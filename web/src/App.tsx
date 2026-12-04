@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import MapView from './MapView'
 import { ArcPopup, Detail, Empty, EventCard, FlowList, Ticker, Toast, TopBar } from './components'
-import { CATEGORY, FLOW_COLOR, api } from './api'
-import type { Flow, FlowArc, Quote, RadarEvent, Stats } from './api'
+import { CATEGORY, FLOW_COLOR, api, relOf } from './api'
+import type { Flow, FlowArc, Quote, RadarEvent, Stats, User } from './api'
 
 type Tab = 'all' | 'conflict' | 'capital' | 'policy' | 'tech' | 'mine' | 'top' | 'funds'
 
@@ -17,7 +17,7 @@ const TABS: { id: Tab; zh: string }[] = [
   { id: 'top', zh: '5分' },
 ]
 
-function matchTab(ev: RadarEvent, tab: Tab): boolean {
+function matchTab(ev: RadarEvent, tab: Tab, user: string): boolean {
   switch (tab) {
     case 'conflict':
       return ev.category === 'conflict' || ev.category === 'disaster'
@@ -28,7 +28,7 @@ function matchTab(ev: RadarEvent, tab: Tab): boolean {
     case 'tech':
       return ev.category === 'tech'
     case 'mine':
-      return ev.relevance >= 2
+      return relOf(ev, user) >= 2
     case 'top':
       return ev.importance >= 5
     default:
@@ -51,6 +51,14 @@ const useCompact = () => {
 const stored = (k: string, def: boolean) => {
   const v = localStorage.getItem(k)
   return v === null ? def : v === '1'
+}
+
+// The reader comes from ?u= (links in notifications), then the last choice on
+// this device; it is resolved against the user list once that loads.
+function initialUser(): string {
+  const u = new URLSearchParams(window.location.search).get('u')
+  if (u) localStorage.setItem('wr.user', u)
+  return u ?? localStorage.getItem('wr.user') ?? ''
 }
 
 function hashEventId(): number | null {
@@ -102,6 +110,8 @@ export default function App() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   const [showFlows, setShowFlows] = useState(() => stored('wr.flows', !window.matchMedia('(max-width: 767px)').matches))
   const [sound, setSound] = useState(() => stored('wr.sound', true))
+  const [users, setUsers] = useState<User[]>([])
+  const [user, setUser] = useState(initialUser)
   const soundRef = useRef(sound)
   soundRef.current = sound
   const listRef = useRef<HTMLDivElement>(null)
@@ -126,7 +136,25 @@ export default function App() {
       /* ignore */
     }
   }, [arcLimit])
-  const loadStats = useCallback(() => api.stats().then(setStats).catch(() => {}), [])
+  const loadStats = useCallback(() => api.stats(user).then(setStats).catch(() => {}), [user])
+
+  useEffect(() => {
+    api
+      .users()
+      .then((list) => {
+        setUsers(list)
+        setUser((u) => (list.some((x) => x.id === u) ? u : (list[0]?.id ?? '')))
+      })
+      .catch(() => {})
+  }, [])
+
+  const chooseUser = (id: string) => {
+    localStorage.setItem('wr.user', id)
+    setUser(id)
+    const url = new URL(window.location.href)
+    url.searchParams.set('u', id)
+    history.replaceState(null, '', url)
+  }
 
   useEffect(() => {
     void loadEvents()
@@ -194,9 +222,14 @@ export default function App() {
     () => [...events.values()].sort((a, b) => b.last_updated - a.last_updated),
     [events],
   )
+  // Directly relevant events show whatever the importance filter says:
+  // industry news is rarely world news.
   const visible = useMemo(
-    () => all.filter((e) => e.importance >= minImp && (tab === 'funds' || matchTab(e, tab))),
-    [all, minImp, tab],
+    () =>
+      all.filter(
+        (e) => (e.importance >= minImp || relOf(e, user) >= 3) && (tab === 'funds' || matchTab(e, tab, user)),
+      ),
+    [all, minImp, tab, user],
   )
   const mapEvents = useMemo(() => visible.filter((e) => e.has_geo).slice(0, compact ? 90 : 160), [visible, compact])
 
@@ -239,6 +272,9 @@ export default function App() {
         sound={sound}
         onToggleFlows={() => toggle('wr.flows', !showFlows, setShowFlows)}
         onToggleSound={() => toggle('wr.sound', !sound, setSound)}
+        users={users}
+        user={user}
+        onUser={chooseUser}
       />
       <main className="flex min-h-0 flex-1 flex-col md:flex-row">
         <section className="relative h-[min(38vh,64vw)] shrink-0 border-b border-line md:h-auto md:flex-1 md:border-b-0">
@@ -291,7 +327,7 @@ export default function App() {
               <div className="flex flex-col gap-1.5">
                 {visible.map((ev) => (
                   <div key={ev.id}>
-                    <EventCard ev={ev} now={now} selected={ev.id === selectedId} onClick={() => selectFromList(ev)} />
+                    <EventCard ev={ev} user={user} now={now} selected={ev.id === selectedId} onClick={() => selectFromList(ev)} />
                     {ev.id === selectedId && (
                       <button className="w-full py-1 text-right text-[11px] text-cyan" onClick={() => openDetail(ev.id)}>
                         展开详情 ›
@@ -315,7 +351,7 @@ export default function App() {
           onClose={() => setToast(null)}
         />
       )}
-      {detailId !== null && <Detail id={detailId} now={now} onClose={closeDetail} />}
+      {detailId !== null && <Detail id={detailId} user={user} now={now} onClose={closeDetail} />}
     </div>
   )
 }

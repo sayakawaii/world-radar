@@ -18,33 +18,51 @@ var categoryZH = map[string]string{
 	"policy": "政策", "disaster": "灾害", "other": "其他",
 }
 
-// Dispatcher queues qualifying events and flushes them once a minute.
+// Dispatcher queues qualifying events per user and flushes them once a
+// minute. Each user has their own rules, cap, digest and channel.
 type Dispatcher struct {
-	policy    Policy
-	digestN   int
-	store     *store.Store
-	notifier  Notifier
-	publicURL string
-	log       *slog.Logger
-	now       func() time.Time
-
-	mu      sync.Mutex
-	pending map[int64]model.Event
+	recipients []*recipient
+	store      *store.Store
+	publicURL  string
+	log        *slog.Logger
+	now        func() time.Time
 }
 
-func NewDispatcher(cfg *config.Config, st *store.Store, n Notifier, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{policy: NewPolicy(cfg.Push), digestN: cfg.Push.DigestSize, store: st, notifier: n,
-		publicURL: cfg.PublicURL, log: log, now: time.Now, pending: map[int64]model.Event{}}
+type recipient struct {
+	user     config.User
+	policy   Policy
+	notifier Notifier
+
+	mu      sync.Mutex
+	pending map[int64]model.Event // per-user views, see model.Event.ForUser
+}
+
+// NewDispatcher builds one recipient per user; users without a notifier in
+// the map get a LogNotifier.
+func NewDispatcher(cfg *config.Config, st *store.Store, notifiers map[string]Notifier, log *slog.Logger) *Dispatcher {
+	d := &Dispatcher{store: st, publicURL: cfg.PublicURL, log: log, now: time.Now}
+	for _, u := range cfg.Users {
+		n := notifiers[u.ID]
+		if n == nil {
+			n = LogNotifier{Log: log.With("user", u.ID)}
+		}
+		d.recipients = append(d.recipients, &recipient{user: u, policy: NewPolicy(u.Push), notifier: n,
+			pending: map[int64]model.Event{}})
+	}
+	return d
 }
 
 // Offer considers an event created or updated by the classifier.
 func (d *Dispatcher) Offer(e *model.Event) {
-	if !d.policy.Qualifies(e) {
-		return
+	for _, r := range d.recipients {
+		v := e.ForUser(r.user.ID)
+		if !r.policy.Qualifies(&v) {
+			continue
+		}
+		r.mu.Lock()
+		r.pending[v.ID] = v
+		r.mu.Unlock()
 	}
-	d.mu.Lock()
-	d.pending[e.ID] = *e
-	d.mu.Unlock()
 }
 
 func (d *Dispatcher) Run(ctx context.Context) {
@@ -68,11 +86,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 
 func (d *Dispatcher) Tick(ctx context.Context) {
 	now := d.now()
-	if err := d.flush(ctx, now); err != nil {
-		d.log.Warn("push alert", "err", err)
-	}
-	if err := d.digest(ctx, now); err != nil {
-		d.log.Warn("push digest", "err", err)
+	for _, r := range d.recipients {
+		if err := d.flush(ctx, r, now); err != nil {
+			d.log.Warn("push alert", "user", r.user.ID, "err", err)
+		}
+		if err := d.digest(ctx, r, now); err != nil {
+			d.log.Warn("push digest", "user", r.user.ID, "err", err)
+		}
 	}
 }
 
@@ -81,54 +101,63 @@ func dayStart(t time.Time) time.Time {
 	return time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, config.Beijing)
 }
 
-func (d *Dispatcher) flush(ctx context.Context, now time.Time) error {
-	d.mu.Lock()
-	pending := make([]model.Event, 0, len(d.pending))
-	for _, e := range d.pending {
+func (d *Dispatcher) flush(ctx context.Context, r *recipient, now time.Time) error {
+	r.mu.Lock()
+	pending := make([]model.Event, 0, len(r.pending))
+	for _, e := range r.pending {
 		pending = append(pending, e)
 	}
-	d.mu.Unlock()
+	r.mu.Unlock()
 	if len(pending) == 0 {
 		return nil
 	}
-	times, err := d.store.PushTimes(ctx, dayStart(now).Unix())
+	times, err := d.store.PushTimes(ctx, r.user.ID, dayStart(now).Unix())
 	if err != nil {
 		return err
 	}
-	send, keep := d.policy.Decide(now, pending, times)
+	send, keep := r.policy.Decide(now, pending, times)
 
-	d.mu.Lock()
-	d.pending = make(map[int64]model.Event, len(keep))
+	r.mu.Lock()
+	r.pending = make(map[int64]model.Event, len(keep))
 	for _, e := range keep {
-		d.pending[e.ID] = e
+		r.pending[e.ID] = e
 	}
-	d.mu.Unlock()
+	r.mu.Unlock()
 	if len(send) == 0 {
 		return nil
 	}
 
-	msg := d.alertMessage(send)
-	if err := d.notifier.Send(ctx, msg); err != nil {
+	msg := d.alertMessage(r.user.ID, send)
+	if err := r.notifier.Send(ctx, msg); err != nil {
 		// Put them back so the next tick retries.
-		d.mu.Lock()
+		r.mu.Lock()
 		for _, e := range send {
-			d.pending[e.ID] = e
+			r.pending[e.ID] = e
 		}
-		d.mu.Unlock()
+		r.mu.Unlock()
 		return err
 	}
 	ids := make([]int64, len(send))
 	for i, e := range send {
 		ids[i] = e.ID
-		if err := d.store.SetPushedLevel(ctx, e.ID, e.Importance); err != nil {
+		if err := d.store.SetPushedLevel(ctx, e.ID, r.user.ID, e.Importance); err != nil {
 			return err
 		}
 	}
-	d.log.Info("pushed alert", "events", len(send), "title", msg.Title)
-	return d.store.RecordPush(ctx, now.Unix(), "alert", msg.Title, ids)
+	d.log.Info("pushed alert", "user", r.user.ID, "events", len(send), "title", msg.Title)
+	return d.store.RecordPush(ctx, r.user.ID, now.Unix(), "alert", msg.Title, ids)
 }
 
-func (d *Dispatcher) alertMessage(evs []model.Event) Message {
+// link opens the user's view, optionally at an event.
+func (d *Dispatcher) link(user string, eventID int64) string {
+	u := fmt.Sprintf("%s/?u=%s", d.publicURL, user)
+	if eventID != 0 {
+		u += fmt.Sprintf("#/e/%d", eventID)
+	}
+	return u
+}
+
+func (d *Dispatcher) alertMessage(user string, evs []model.Event) Message {
 	level := "active"
 	for _, e := range evs {
 		if e.Importance >= 5 {
@@ -144,7 +173,7 @@ func (d *Dispatcher) alertMessage(evs []model.Event) Message {
 		return Message{
 			Title: fmt.Sprintf("[%d·%s] %s", e.Importance, categoryZH[e.Category], e.Title),
 			Body:  body,
-			URL:   fmt.Sprintf("%s/#/e/%d", d.publicURL, e.ID),
+			URL:   d.link(user, e.ID),
 			Level: level,
 		}
 	}
@@ -159,30 +188,32 @@ func (d *Dispatcher) alertMessage(evs []model.Event) Message {
 	return Message{
 		Title: fmt.Sprintf("World Radar · %d 条重要事件", len(evs)),
 		Body:  strings.TrimSpace(b.String()),
-		URL:   d.publicURL + "/",
+		URL:   d.link(user, 0),
 		Level: level,
 	}
 }
 
-func (d *Dispatcher) digest(ctx context.Context, now time.Time) error {
-	last, err := d.store.GetKV(ctx, "digest_day")
+func (d *Dispatcher) digest(ctx context.Context, r *recipient, now time.Time) error {
+	key := "digest_day:" + r.user.ID
+	last, err := d.store.GetKV(ctx, key)
 	if err != nil {
 		return err
 	}
 	day := now.In(config.Beijing).Format("2006-01-02")
-	// A fresh install has nothing worth summarising yet; start tomorrow.
+	// A new user has nothing worth summarising yet; start tomorrow.
 	if last == "" {
-		return d.store.SetKV(ctx, "digest_day", day)
+		return d.store.SetKV(ctx, key, day)
 	}
-	if !d.policy.DigestDue(now, last) {
+	if !r.policy.DigestDue(now, last) {
 		return nil
 	}
-	evs, err := d.store.TopEvents(ctx, now.Add(-24*time.Hour).Unix(), d.digestN)
+	evs, err := d.store.TopEvents(ctx, r.user.ID, now.Add(-24*time.Hour).Unix(), r.user.Push.DigestSize,
+		r.user.Push.DigestBy == "relevance")
 	if err != nil {
 		return err
 	}
 	if len(evs) == 0 {
-		return d.store.SetKV(ctx, "digest_day", day)
+		return d.store.SetKV(ctx, key, day)
 	}
 	var b strings.Builder
 	ids := make([]int64, len(evs))
@@ -193,16 +224,16 @@ func (d *Dispatcher) digest(ctx context.Context, now time.Time) error {
 	msg := Message{
 		Title: "World Radar 早报 " + now.In(config.Beijing).Format("01-02"),
 		Body:  strings.TrimSpace(b.String()),
-		URL:   d.publicURL + "/",
+		URL:   d.link(r.user.ID, 0),
 		Level: "passive",
 	}
-	if err := d.notifier.Send(ctx, msg); err != nil {
+	if err := r.notifier.Send(ctx, msg); err != nil {
 		return err
 	}
-	if err := d.store.RecordPush(ctx, now.Unix(), "digest", msg.Title, ids); err != nil {
+	if err := d.store.RecordPush(ctx, r.user.ID, now.Unix(), "digest", msg.Title, ids); err != nil {
 		return err
 	}
-	return d.store.SetKV(ctx, "digest_day", day)
+	return d.store.SetKV(ctx, key, day)
 }
 
 // LogNotifier stands in when no Bark key is configured.

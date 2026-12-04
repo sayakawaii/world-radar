@@ -23,7 +23,8 @@ market:
   interval: 3m
 
 push:
-  # importance=5 always qualifies; importance>=4 qualifies with relevance>=2.
+  # Defaults for every user. importance=5 always qualifies; importance>=4
+  # qualifies with relevance>=2. Times are Beijing time.
   min_importance: 5
   relevant_min_importance: 4
   relevant_min_relevance: 2
@@ -33,6 +34,41 @@ push:
   quiet_end: "07:30"
   digest_at: "08:00"
   digest_size: 5
+  digest_by: importance
+
+# Readers. The model scores relevance for each one; each has their own Bark key
+# (read from the variable named in bark_env), push rules and web view. The
+# first user owns the data from before multi-user support.
+users:
+  - id: ming
+    name: Ming
+    bark_env: BARK_KEY
+    profile: 在上海工作的网络设备工程师，正在做 AI 算力交换机（SONiC、RDMA、800G 交换机转发），关心职业所在的半导体与 AI 网络赛道，也关心中国房地产、利率、汇率等影响个人资产的政策。
+    rubric: |-
+      3 = 直接相关：AI 集群网络、交换机、RDMA、光模块、800G/1.6T、英伟达/博通/Marvell/思科/Arista/华为/华勤的网络业务、对华芯片出口管制、SONiC
+      2 = 较相关：半导体与 AI 算力产业、云厂商资本开支、中国科技产业政策、中国房地产与利率政策、人民币汇率
+      1 = 一般相关：中国宏观、全球科技
+
+  - id: stacyy
+    name: Stacyy
+    bark_env: BARK_KEY_STACYY
+    profile: 上海擎朗智能科技（KEENON Robotics，商用服务机器人：送餐配送、清洁、酒店、接待导览、医疗配送等）的海外市场与供应链负责人，覆盖北美、欧洲、日韩、东南亚、中东、拉美全部海外市场，负责整机销售与后市场（维保、配件、运营服务、租赁/RaaS）以及整条供应链。
+    rubric: |-
+      3 = 直接相关：擎朗自身；同行与竞品（普渡 Pudu、高仙 Gausium、云迹 Yunji、猎户星空 OrionStar、优必选 UBTech、追觅/科沃斯商用、Bear Robotics/LG、Richtech、Avidbots、Brain Corp、Serve Robotics、Starship、软银机器人、Lionsbot 等）的产品、融资、上市、出海、价格与渠道动作；商用服务机器人与人形机器人的重要进展和大单；针对中国机器人或机电产品的关税、反倾销、出口管制、实体清单；海外对机器人的安全、认证、数据与 AI 法规（欧盟机械法规、AI 法案、UL/CE/FCC 等）；芯片、激光雷达、电机、电池等核心零部件的断供、限制或大幅涨价
+      2 = 较相关：海外主要市场的餐饮、酒店、零售、楼宇清洁、医疗、物流等客户行业景气，劳动力短缺与最低工资政策；国际海运运价、航线中断与港口罢工；人民币对美元/欧元/日元的大幅波动；主要海外市场的贸易与产业政策；AI 大模型、具身智能在机器人上的落地
+      1 = 一般相关：全球科技、全球宏观
+    push:
+      # Industry news is rarely world news: importance>=3 qualifies when it is
+      # directly relevant to her; otherwise only importance=5.
+      relevant_min_importance: 3
+      relevant_min_relevance: 3
+      daily_cap: 4
+      min_spacing: 30m
+      quiet_start: "22:00"
+      quiet_end: "10:00"
+      strict_quiet: true
+      digest_at: "10:00"
+      digest_by: relevance
 
 retention: 720h
 
@@ -206,6 +242,74 @@ sources:
     hint: policy
     limit: 10
 
+  # --- Robotics industry, trade and supply chain
+  - id: robotreport
+    name: The Robot Report
+    kind: rss
+    url: https://www.therobotreport.com/feed/
+    hint: robotics
+    limit: 15
+  - id: ranews
+    name: Robotics & Automation News
+    kind: rss
+    url: https://roboticsandautomationnews.com/feed/
+    hint: robotics
+    limit: 15
+  - id: ieee-robotics
+    name: IEEE Spectrum Robotics
+    kind: rss
+    url: https://spectrum.ieee.org/feeds/topic/robotics.rss
+    hint: robotics
+    limit: 10
+  - id: gnews-robots-en
+    name: Google News 服务机器人
+    kind: rss
+    url: https://news.google.com/rss/search?q=%22service+robot%22+OR+%22cleaning+robot%22+OR+%22delivery+robot%22+OR+Keenon+OR+Pudu+OR+%22Bear+Robotics%22+OR+Gausium+OR+%22humanoid+robot%22+when:2d&hl=en-US&gl=US&ceid=US:en
+    hint: robotics
+    limit: 20
+  - id: gnews-robots-zh
+    name: Google News 机器人（中文）
+    kind: rss
+    url: https://news.google.com/rss/search?q=%E6%93%8E%E6%9C%97+OR+%E6%99%AE%E6%B8%A1%E6%9C%BA%E5%99%A8%E4%BA%BA+OR+%E9%AB%98%E4%BB%99%E6%9C%BA%E5%99%A8%E4%BA%BA+OR+%E4%BA%91%E8%BF%B9%E7%A7%91%E6%8A%80+OR+%E6%9C%8D%E5%8A%A1%E6%9C%BA%E5%99%A8%E4%BA%BA+OR+%E4%BA%BA%E5%BD%A2%E6%9C%BA%E5%99%A8%E4%BA%BA+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+    hint: robotics
+    limit: 15
+  - id: gnews-robots-ja
+    name: Google News ロボット（日本）
+    kind: rss
+    url: https://news.google.com/rss/search?q=%E9%85%8D%E8%86%B3%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88+OR+%E6%B8%85%E6%8E%83%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88+OR+%E3%82%B5%E3%83%BC%E3%83%93%E3%82%B9%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88+when:3d&hl=ja&gl=JP&ceid=JP:ja
+    hint: robotics
+    limit: 10
+  - id: gnews-robots-ko
+    name: Google News 로봇（韩国）
+    kind: rss
+    url: https://news.google.com/rss/search?q=%EC%84%9C%EB%B9%99%EB%A1%9C%EB%B4%87+OR+%EC%84%9C%EB%B9%84%EC%8A%A4%EB%A1%9C%EB%B4%87+OR+%EC%B2%AD%EC%86%8C%EB%A1%9C%EB%B4%87+when:3d&hl=ko&gl=KR&ceid=KR:ko
+    hint: robotics
+    limit: 10
+  - id: gnews-trade
+    name: Google News 关税与贸易
+    kind: rss
+    url: https://news.google.com/rss/search?q=tariff+OR+%22anti-dumping%22+OR+%22Section+301%22+OR+%22de+minimis%22+China+exports+when:1d&hl=en-US&gl=US&ceid=US:en
+    hint: trade
+    limit: 15
+  - id: gnews-robot-reg
+    name: Google News 机器人法规
+    kind: rss
+    url: https://news.google.com/rss/search?q=%22Machinery+Regulation%22+OR+%22AI+Act%22+OR+%22robot+safety%22+OR+%22CE+marking%22+robot+when:7d&hl=en-US&gl=US&ceid=US:en
+    hint: policy
+    limit: 8
+  - id: gnews-shipping
+    name: Google News 海运
+    kind: rss
+    url: https://news.google.com/rss/search?q=%22container+rates%22+OR+%22freight+rates%22+OR+%22Red+Sea%22+shipping+OR+%22port+strike%22+when:2d&hl=en-US&gl=US&ceid=US:en
+    hint: supply chain
+    limit: 10
+  - id: loadstar
+    name: The Loadstar
+    kind: rss
+    url: https://theloadstar.com/feed/
+    hint: supply chain
+    limit: 10
+
   # --- Disasters
   - id: usgs
     name: USGS 地震
@@ -222,6 +326,8 @@ markets:
   - { symbol: "^N225", name: "日经" }
   - { symbol: "DX-Y.NYB", name: "美元指数" }
   - { symbol: "CNY=X", name: "美元/人民币" }
+  - { symbol: "EURCNY=X", name: "欧元/人民币" }
+  - { symbol: "JPYCNY=X", name: "日元/人民币" }
   - { symbol: "GC=F", name: "黄金" }
   - { symbol: "BZ=F", name: "布伦特" }
   - { symbol: "^TNX", name: "美10Y" }

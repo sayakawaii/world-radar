@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import {
-  CATEGORY, FLOW_COLOR, FLOW_TYPE, ago, clock, countryName, flowDirection, formatUSD,
+  CATEGORY, FLOW_COLOR, FLOW_TYPE, ago, clock, countryName, flowDirection, formatUSD, relOf,
 } from './api'
-import type { Flow, FlowArc, Quote, RadarEvent, Stats } from './api'
+import type { Flow, FlowArc, Quote, RadarEvent, Stats, User } from './api'
 
 export function Pips({ n }: { n: number }) {
   return (
@@ -33,6 +33,9 @@ export function TopBar(props: {
   sound: boolean
   onToggleFlows: () => void
   onToggleSound: () => void
+  users: User[]
+  user: string
+  onUser: (id: string) => void
 }) {
   const s = props.stats
   return (
@@ -57,6 +60,20 @@ export function TopBar(props: {
         </div>
       )}
       <div className="ml-auto flex gap-1.5">
+        {props.users.length > 1 && (
+          <select
+            className="toggle toggle-on cursor-pointer bg-transparent"
+            value={props.user}
+            onChange={(e) => props.onUser(e.target.value)}
+            aria-label="切换读者"
+          >
+            {props.users.map((u) => (
+              <option key={u.id} value={u.id} className="bg-ink">
+                {u.name}
+              </option>
+            ))}
+          </select>
+        )}
         <button className={`toggle ${props.showFlows ? 'toggle-on' : ''}`} onClick={props.onToggleFlows}>
           资金流
         </button>
@@ -92,13 +109,16 @@ export function Ticker({ quotes }: { quotes: Quote[] }) {
 }
 
 function fmtPrice(q: Quote) {
-  if (q.symbol === 'CNY=X' || q.symbol === '^TNX') return q.price.toFixed(q.symbol === '^TNX' ? 3 : 4)
+  if (q.symbol.endsWith('CNY=X') || q.symbol === '^TNX') {
+    return q.price.toFixed(q.symbol === '^TNX' ? 3 : 4)
+  }
   if (q.price >= 10000) return q.price.toLocaleString('en-US', { maximumFractionDigits: 0 })
   return q.price.toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
-export function EventCard(props: { ev: RadarEvent; now: number; selected: boolean; onClick: () => void }) {
+export function EventCard(props: { ev: RadarEvent; user: string; now: number; selected: boolean; onClick: () => void }) {
   const { ev, now } = props
+  const rel = relOf(ev, props.user)
   return (
     <button
       id={`ev-${ev.id}`}
@@ -108,7 +128,7 @@ export function EventCard(props: { ev: RadarEvent; now: number; selected: boolea
       <div className="mb-1 flex items-center gap-2 text-[10px] text-cyan-dim">
         <Pips n={ev.importance} />
         <CategoryTag c={ev.category} />
-        {ev.relevance >= 2 && <span className="rounded-sm bg-phosphor/15 px-1 text-phosphor">与我相关</span>}
+        {rel >= 2 && <span className="rounded-sm bg-phosphor/15 px-1 text-phosphor">与我相关</span>}
         {ev.nature === 'opinion' && <span className="rounded-sm bg-amber/15 px-1 text-amber">观点</span>}
         {ev.flow && <span className="text-phosphor">{formatUSD(ev.flow.amount_usd)}</span>}
         <span className="ml-auto whitespace-nowrap">{ago(ev.last_updated, now)}</span>
@@ -155,7 +175,7 @@ export function Empty({ text }: { text: string }) {
   return <div className="px-3 py-8 text-center text-xs text-cyan-dim">{text}</div>
 }
 
-export function Detail(props: { id: number; now: number; onClose: () => void }) {
+export function Detail(props: { id: number; user: string; now: number; onClose: () => void }) {
   const [ev, setEv] = useState<RadarEvent | null>(null)
   const [err, setErr] = useState(false)
   useEffect(() => {
@@ -185,7 +205,9 @@ export function Detail(props: { id: number; now: number; onClose: () => void }) 
             <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
               <Pips n={ev.importance} />
               <CategoryTag c={ev.category} />
-              {ev.relevance >= 2 && <span className="rounded-sm bg-phosphor/15 px-1 text-phosphor">与我相关 {ev.relevance}/3</span>}
+              {relOf(ev, props.user) >= 2 && (
+                <span className="rounded-sm bg-phosphor/15 px-1 text-phosphor">与我相关 {relOf(ev, props.user)}/3</span>
+              )}
               <span className={`rounded-sm px-1 ${ev.nature === 'opinion' ? 'bg-amber/15 text-amber' : 'bg-cyan/10 text-cyan'}`}>
                 {ev.nature === 'opinion' ? '预测 / 观点' : '已发生的事实'}
               </span>

@@ -60,6 +60,62 @@ type Push struct {
 	QuietEnd              string        `yaml:"quiet_end"`
 	DigestAt              string        `yaml:"digest_at"`
 	DigestSize            int           `yaml:"digest_size"`
+	// StrictQuiet holds even importance-5 alerts until quiet hours end.
+	StrictQuiet bool `yaml:"strict_quiet"`
+	// DigestBy ranks the digest by "importance" (default) or by the reader's
+	// "relevance".
+	DigestBy string `yaml:"digest_by"`
+}
+
+// inherit fills unset fields from the defaults.
+func (p Push) inherit(d Push) Push {
+	if p.MinImportance == 0 {
+		p.MinImportance = d.MinImportance
+	}
+	if p.RelevantMinImportance == 0 {
+		p.RelevantMinImportance = d.RelevantMinImportance
+	}
+	if p.RelevantMinRelevance == 0 {
+		p.RelevantMinRelevance = d.RelevantMinRelevance
+	}
+	if p.DailyCap == 0 {
+		p.DailyCap = d.DailyCap
+	}
+	if p.MinSpacing == 0 {
+		p.MinSpacing = d.MinSpacing
+	}
+	if p.QuietStart == "" {
+		p.QuietStart = d.QuietStart
+	}
+	if p.QuietEnd == "" {
+		p.QuietEnd = d.QuietEnd
+	}
+	if p.DigestAt == "" {
+		p.DigestAt = d.DigestAt
+	}
+	if p.DigestSize == 0 {
+		p.DigestSize = d.DigestSize
+	}
+	if p.DigestBy == "" {
+		p.DigestBy = d.DigestBy
+	}
+	return p
+}
+
+// User is one reader: the model scores relevance for each user separately,
+// and each user has their own push channel and rules.
+type User struct {
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"`
+	// Profile tells the model who the reader is; Rubric says what relevance
+	// 3, 2 and 1 mean for them.
+	Profile string `yaml:"profile"`
+	Rubric  string `yaml:"rubric"`
+	// BarkEnv names the environment variable holding the user's Bark key.
+	BarkEnv string `yaml:"bark_env"`
+	Push    Push   `yaml:"push"`
+
+	BarkKey string `yaml:"-"`
 }
 
 type Config struct {
@@ -68,7 +124,9 @@ type Config struct {
 	Market   struct {
 		Interval time.Duration `yaml:"interval"`
 	} `yaml:"market"`
+	// Push holds the defaults for every user's push rules.
 	Push      Push          `yaml:"push"`
+	Users     []User        `yaml:"users"`
 	Retention time.Duration `yaml:"retention"`
 	Sources   []Source      `yaml:"sources"`
 	Markets   []Market      `yaml:"markets"`
@@ -79,7 +137,6 @@ type Config struct {
 	PublicURL    string
 	DeepSeekKey  string
 	DeepSeekURL  string
-	BarkKey      string
 	BarkURL      string
 	DisableFetch bool
 }
@@ -103,10 +160,30 @@ func Load() (*Config, error) {
 	c.PublicURL = strings.TrimRight(env("WORLDRADAR_PUBLIC_URL", "http://localhost:8090"), "/")
 	c.DeepSeekKey = os.Getenv("DEEPSEEK_API_KEY")
 	c.DeepSeekURL = env("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-	c.BarkKey = os.Getenv("BARK_KEY")
 	c.BarkURL = env("BARK_URL", "https://api.day.app")
 	c.DisableFetch, _ = strconv.ParseBool(os.Getenv("WORLDRADAR_DISABLE_FETCH"))
+	if len(c.Users) == 0 {
+		c.Users = []User{{ID: "me", Name: "我", BarkEnv: "BARK_KEY"}}
+	}
+	for i := range c.Users {
+		u := &c.Users[i]
+		u.Push = u.Push.inherit(c.Push)
+		if u.BarkEnv != "" {
+			u.BarkKey = os.Getenv(u.BarkEnv)
+		}
+	}
 	return &c, c.validate()
+}
+
+// Primary is the first user; the legacy single-reader data belongs to them.
+func (c *Config) Primary() User { return c.Users[0] }
+
+func (c *Config) UserIDs() []string {
+	ids := make([]string, len(c.Users))
+	for i, u := range c.Users {
+		ids[i] = u.ID
+	}
+	return ids
 }
 
 func (c *Config) validate() error {
@@ -126,12 +203,34 @@ func (c *Config) validate() error {
 		}
 		seen[s.ID] = true
 	}
-	for _, v := range []string{c.Push.QuietStart, c.Push.QuietEnd, c.Push.DigestAt} {
-		if _, err := ParseClock(v); err != nil {
-			return err
+	users := map[string]bool{}
+	for _, u := range c.Users {
+		if !validUserID(u.ID) {
+			return fmt.Errorf("user id %q must be 1-16 lowercase letters or digits", u.ID)
+		}
+		if users[u.ID] {
+			return fmt.Errorf("duplicate user id %q", u.ID)
+		}
+		users[u.ID] = true
+		for _, v := range []string{u.Push.QuietStart, u.Push.QuietEnd, u.Push.DigestAt} {
+			if _, err := ParseClock(v); err != nil {
+				return fmt.Errorf("user %s: %w", u.ID, err)
+			}
 		}
 	}
 	return nil
+}
+
+func validUserID(s string) bool {
+	if len(s) == 0 || len(s) > 16 {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseClock parses "HH:MM" into minutes after midnight.

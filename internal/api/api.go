@@ -50,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/markets", s.markets)
 		r.Get("/sources", s.sources)
 		r.Get("/stats", s.stats)
+		r.Get("/users", s.users)
 	})
 	r.Get("/api/stream", s.stream)
 	r.Handle("/*", s.static())
@@ -86,6 +87,7 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 		Since:         time.Now().Add(-time.Duration(hours) * time.Hour).Unix(),
 		MinImportance: intParam(r, "min", 2, 1, 5),
 		MinRelevance:  intParam(r, "rel", 0, 0, 3),
+		User:          s.user(r).ID,
 		Category:      r.URL.Query().Get("category"),
 		Limit:         intParam(r, "limit", 200, 1, 500),
 	}
@@ -226,11 +228,36 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, src)
 }
 
+// user returns the user named by ?u=, or the primary user.
+func (s *Server) user(r *http.Request) config.User {
+	id := r.URL.Query().Get("u")
+	for _, u := range s.cfg.Users {
+		if u.ID == id {
+			return u
+		}
+	}
+	return s.cfg.Primary()
+}
+
+// users lists who the page can be viewed as; profiles and keys stay private.
+func (s *Server) users(w http.ResponseWriter, r *http.Request) {
+	type pub struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := make([]pub, len(s.cfg.Users))
+	for i, u := range s.cfg.Users {
+		out[i] = pub{u.ID, u.Name}
+	}
+	writeJSON(w, out)
+}
+
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	bj := now.In(config.Beijing)
 	start := time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, config.Beijing)
-	st, err := s.store.Stats(r.Context(), now, bj.Format("2006-01-02"), start.Unix())
+	u := s.user(r)
+	st, err := s.store.Stats(r.Context(), now, bj.Format("2006-01-02"), start.Unix(), u.ID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -252,7 +279,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"sources_total": len(s.cfg.Sources),
 		"viewers":       s.hub.Count(),
 		"token_cap":     s.cfg.Classify.DailyTokenCap,
-		"push_cap":      s.cfg.Push.DailyCap,
+		"push_cap":      u.Push.DailyCap,
 		"server_time":   now.Unix(),
 	})
 }

@@ -78,8 +78,8 @@ func (p Policy) Decide(now time.Time, pending []model.Event, pushTimes []int64) 
 	for _, e := range live {
 		top := e.Importance >= 5
 		// Top events skip the spacing rule; nothing but top events breaks
-		// the quiet hours.
-		if (quiet && !top) || (!spaced && !top) {
+		// the quiet hours, and with StrictQuiet nothing does.
+		if (quiet && (!top || p.cfg.StrictQuiet)) || (!spaced && !top) {
 			keep = append(keep, e)
 			continue
 		}

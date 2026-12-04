@@ -4,7 +4,7 @@
 #   ./deploy/deploy.sh root@64.176.54.200
 #
 # Expects "make release". Secrets are taken from the local environment or
-# .env (DEEPSEEK_API_KEY, BARK_KEY, WORLDRADAR_PUBLIC_URL) and shipped as a
+# .env (DEEPSEEK_API_KEY, BARK_KEY, BARK_KEY_*, WORLDRADAR_PUBLIC_URL) and shipped as a
 # 0600 file. Behind an HTTP proxy, set SSH_PROXY to an ssh ProxyCommand, e.g.
 #   SSH_PROXY='corkscrew <proxy-host> <proxy-port> %h %p'
 set -euo pipefail
@@ -40,6 +40,10 @@ trap 'rm -f "$secrets"' EXIT
 {
   [[ -n "${DEEPSEEK_API_KEY:-}" ]] && echo "DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY"
   [[ -n "${BARK_KEY:-}" ]] && echo "BARK_KEY=$BARK_KEY"
+  # Per-user keys, named by bark_env in config.yaml.
+  while IFS='=' read -r key value; do
+    [[ -n "$value" ]] && echo "$key=$value"
+  done < <(env | grep -E '^BARK_KEY_[A-Z0-9_]+=' || true)
   echo "WORLDRADAR_PUBLIC_URL=${DEPLOY_PUBLIC_URL:-${WORLDRADAR_PUBLIC_URL:-http://$host}}"
 } > "$secrets"
 

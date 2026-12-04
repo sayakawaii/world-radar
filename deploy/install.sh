@@ -84,7 +84,7 @@ if [[ -f "$STAGE/secrets" ]]; then
   while IFS='=' read -r key value; do
     [[ -z "$key" || -z "$value" ]] && continue
     case "$key" in
-      DEEPSEEK_API_KEY|BARK_KEY|WORLDRADAR_PUBLIC_URL) say "setting $key"; set_env "$key" "$value" ;;
+      DEEPSEEK_API_KEY|BARK_KEY|BARK_KEY_*|WORLDRADAR_PUBLIC_URL) say "setting $key"; set_env "$key" "$value" ;;
     esac
   done < "$STAGE/secrets"
   shred -u "$STAGE/secrets" 2>/dev/null || rm -f "$STAGE/secrets"
@@ -131,7 +131,10 @@ http:// {
 	reverse_proxy 127.0.0.1:8090
 }
 EOF
-  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+  if ! out="$(caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+    echo "$out" >&2
+    exit 1
+  fi
 fi
 
 # --- binary and unit ------------------------------------------------------------

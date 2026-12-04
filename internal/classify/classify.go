@@ -21,13 +21,32 @@ type Classifier struct {
 	log   *slog.Logger
 	wake  chan struct{}
 	now   func() time.Time
+	// system is the system prompt, built once from the users.
+	system string
 
 	// OnEvent is called for every created or updated event.
 	OnEvent func(e *model.Event, created bool)
 }
 
 func New(cfg *config.Config, st *store.Store, llm LLM, log *slog.Logger) *Classifier {
-	return &Classifier{cfg: cfg, store: st, llm: llm, log: log, wake: make(chan struct{}, 1), now: time.Now}
+	if len(cfg.Users) == 0 {
+		cfg.Users = []config.User{{ID: "me"}}
+	}
+	return &Classifier{cfg: cfg, store: st, llm: llm, log: log, wake: make(chan struct{}, 1), now: time.Now,
+		system: buildSystemPrompt(cfg.Users)}
+}
+
+// rel maps a result's scores onto the configured users.
+func (c *Classifier) rel(r Result) map[string]int {
+	out := make(map[string]int, len(c.cfg.Users))
+	for _, u := range c.cfg.Users {
+		v, ok := r.Rel[u.ID]
+		if !ok && len(r.Rel) == 0 && u.ID == c.cfg.Users[0].ID {
+			v = r.Relevance
+		}
+		out[u.ID] = int(v)
+	}
+	return out
 }
 
 // Wake asks the classifier to run soon, e.g. after a fetch round.
@@ -115,7 +134,7 @@ func (c *Classifier) Batch(ctx context.Context) (int, error) {
 		openByID[open[i].ID] = &open[i]
 	}
 
-	content, tokens, err := c.llm.Complete(ctx, systemPrompt, buildUserPrompt(llmItems, open, c.now()))
+	content, tokens, err := c.llm.Complete(ctx, c.system, buildUserPrompt(llmItems, open, c.now()))
 	if tokens > 0 {
 		if err := c.store.AddTokens(ctx, day, tokens); err != nil {
 			c.log.Error("record tokens", "err", err)
@@ -165,6 +184,8 @@ func (c *Classifier) apply(ctx context.Context, it model.Item, r Result, open ma
 		return 0, c.store.MarkItem(ctx, it.ID, "skipped", 0)
 	}
 	now := c.now().Unix()
+	rel := c.rel(r)
+	primary := c.cfg.Users[0].ID
 	lat, lon, hasGeo := geo.Resolve(r.Country, float64(r.Lat), float64(r.Lon))
 	if it.Lat != nil && it.Lon != nil {
 		lat, lon, hasGeo = *it.Lat, *it.Lon, true
@@ -182,9 +203,15 @@ func (c *Classifier) apply(ctx context.Context, it model.Item, r Result, open ma
 					ev.Mechanism = r.Mechanism
 				}
 			}
-			if int(r.Relevance) > ev.Relevance {
-				ev.Relevance = int(r.Relevance)
+			if ev.Rel == nil {
+				ev.Rel = map[string]int{}
 			}
+			for u, v := range rel {
+				if v > ev.Rel[u] {
+					ev.Rel[u] = v
+				}
+			}
+			ev.Relevance = ev.Rel[primary]
 			if !ev.HasGeo && hasGeo {
 				ev.Country, ev.City, ev.Lat, ev.Lon, ev.HasGeo = r.Country, r.City, lat, lon, true
 			}
@@ -206,7 +233,7 @@ func (c *Classifier) apply(ctx context.Context, it model.Item, r Result, open ma
 
 	ev := &model.Event{
 		Title: r.Title, Summary: r.Summary, Category: r.Category, Importance: int(r.Importance),
-		Relevance: int(r.Relevance), Country: r.Country, City: r.City, Lat: lat, Lon: lon, HasGeo: hasGeo,
+		Relevance: rel[primary], Rel: rel, Country: r.Country, City: r.City, Lat: lat, Lon: lon, HasGeo: hasGeo,
 		MarketImpact: r.Impact, Mechanism: r.Mechanism, Nature: r.Nature, FirstSeen: now, LastUpdated: now,
 	}
 	if err := c.store.CreateEvent(ctx, ev); err != nil {
@@ -241,6 +268,7 @@ func (c *Classifier) structured(ctx context.Context, it model.Item) error {
 	hk, _ := geo.Lookup("HK")
 	ev := &model.Event{
 		Title: it.Title, Summary: it.Summary, Category: "markets", Importance: imp, Relevance: 1,
+		Rel:     map[string]int{c.cfg.Users[0].ID: 1},
 		Country: "HK", City: "香港", Lat: hk.Lat, Lon: hk.Lon, HasGeo: true,
 		MarketImpact: "南向资金方向反映内地资金对港股的态度，持续净买入通常支撑恒生指数。",
 		Mechanism:    "港股通是内地资金合规配置港股的主要渠道，额度内跨境但资金闭环回流。",

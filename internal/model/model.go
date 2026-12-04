@@ -22,28 +22,41 @@ type Item struct {
 
 // Event is a deduplicated story: one or more items about the same thing.
 type Event struct {
-	ID           int64   `json:"id"`
-	Title        string  `json:"title"`
-	Summary      string  `json:"summary"`
-	Category     string  `json:"category"`
-	Importance   int     `json:"importance"`
-	Relevance    int     `json:"relevance"`
-	Country      string  `json:"country"`
-	City         string  `json:"city"`
-	Lat          float64 `json:"lat"`
-	Lon          float64 `json:"lon"`
-	HasGeo       bool    `json:"has_geo"`
-	MarketImpact string  `json:"market_impact"`
-	Mechanism    string  `json:"mechanism"`
-	Nature       string  `json:"nature"` // fact, opinion
-	FirstSeen    int64   `json:"first_seen"`
-	LastUpdated  int64   `json:"last_updated"`
-	ItemCount    int     `json:"item_count"`
-	PushedLevel  int     `json:"-"`
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	Summary    string `json:"summary"`
+	Category   string `json:"category"`
+	Importance int    `json:"importance"`
+	// Relevance is the primary user's score, kept for older clients; Rel has
+	// every user's.
+	Relevance    int            `json:"relevance"`
+	Rel          map[string]int `json:"rel,omitempty"`
+	Country      string         `json:"country"`
+	City         string         `json:"city"`
+	Lat          float64        `json:"lat"`
+	Lon          float64        `json:"lon"`
+	HasGeo       bool           `json:"has_geo"`
+	MarketImpact string         `json:"market_impact"`
+	Mechanism    string         `json:"mechanism"`
+	Nature       string         `json:"nature"` // fact, opinion
+	FirstSeen    int64          `json:"first_seen"`
+	LastUpdated  int64          `json:"last_updated"`
+	ItemCount    int            `json:"item_count"`
+	// Pushed is the importance each user was last alerted at. PushedLevel is
+	// the same for one user, set on per-user copies for the push policy.
+	Pushed      map[string]int `json:"-"`
+	PushedLevel int            `json:"-"`
 
 	Flow    *Flow    `json:"flow,omitempty"`
 	Items   []Item   `json:"items,omitempty"`
 	Sources []string `json:"sources,omitempty"`
+}
+
+// ForUser returns a copy with Relevance and PushedLevel set to the user's.
+func (e Event) ForUser(id string) Event {
+	e.Relevance = e.Rel[id]
+	e.PushedLevel = e.Pushed[id]
+	return e
 }
 
 // Flow is a capital movement with an amount and both ends.

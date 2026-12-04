@@ -136,6 +136,55 @@ func TestSameAsMergesWithinBatch(t *testing.T) {
 	}
 }
 
+func TestRelevancePerUser(t *testing.T) {
+	ctx := context.Background()
+	llm := &fakeLLM{}
+	c, st := setup(t, llm)
+	c.cfg.Users = []config.User{{ID: "ming", Profile: "network engineer"}, {ID: "stacyy", Profile: "robot sales"}}
+	c.system = buildSystemPrompt(c.cfg.Users)
+	if !strings.Contains(c.system, "id=stacyy：robot sales") {
+		t.Fatal("every reader must be described to the model")
+	}
+
+	addItem(t, st, "r1", "Pudu raises $100M for overseas expansion")
+	addItem(t, st, "r2", "Old-format reply")
+	llm.replies = []string{`{"results":[
+	  {"i":0,"title":"普渡融资1亿美元","category":"tech","importance":3,"rel":{"ming":0,"stacyy":3,"ghost":3}},
+	  {"i":1,"title":"旧格式","category":"tech","importance":2,"relevance":2}]}`}
+	if _, err := c.Batch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := st.OpenEvents(ctx, 0, 10)
+	byTitle := map[string]model.Event{}
+	for _, e := range evs {
+		byTitle[e.Title] = e
+	}
+	pudu := byTitle["普渡融资1亿美元"]
+	if pudu.Rel["stacyy"] != 3 || pudu.Rel["ming"] != 0 || pudu.Relevance != 0 || len(pudu.Rel) != 2 {
+		t.Fatalf("per-user relevance stored wrong: rel=%v relevance=%d", pudu.Rel, pudu.Relevance)
+	}
+	if old := byTitle["旧格式"]; old.Rel["ming"] != 2 || old.Rel["stacyy"] != 0 {
+		t.Fatalf("single relevance belongs to the primary user: %v", old.Rel)
+	}
+
+	// A later report keeps the highest score each user has seen.
+	addItem(t, st, "r3", "Pudu funding: details")
+	llm.calls = 0
+	llm.replies = []string{fmt.Sprintf(`{"results":[{"i":0,"event":%d,"title":"x","category":"tech","importance":3,
+	  "rel":{"ming":1,"stacyy":2}}]}`, pudu.ID)}
+	if _, err := c.Batch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := st.GetEvent(ctx, pudu.ID)
+	if ev.Rel["stacyy"] != 3 || ev.Rel["ming"] != 1 || ev.Relevance != 1 {
+		t.Fatalf("merge should keep each user's maximum: %v relevance=%d", ev.Rel, ev.Relevance)
+	}
+	mine, _ := st.ListEvents(ctx, store.EventFilter{MinImportance: 1, MinRelevance: 3, User: "stacyy", Limit: 10})
+	if len(mine) != 1 || mine[0].ID != pudu.ID {
+		t.Fatalf("filtering by a user's relevance: %+v", mine)
+	}
+}
+
 func TestStructuredFlowBypassesModel(t *testing.T) {
 	ctx := context.Background()
 	c, st := setup(t, nil)

@@ -12,23 +12,26 @@ import (
 
 // Result is one classified item as returned by the model, after normalize.
 type Result struct {
-	I          int       `json:"i"`
-	Skip       bool      `json:"skip"`
-	Event      *flexInt  `json:"event"`
-	SameAs     *flexInt  `json:"same_as"`
-	Title      string    `json:"title"`
-	Summary    string    `json:"summary"`
-	Category   string    `json:"category"`
-	Importance flexInt   `json:"importance"`
-	Relevance  flexInt   `json:"relevance"`
-	Country    string    `json:"country"`
-	City       string    `json:"city"`
-	Lat        flexFloat `json:"lat"`
-	Lon        flexFloat `json:"lon"`
-	Impact     string    `json:"impact"`
-	Mechanism  string    `json:"mechanism"`
-	Nature     string    `json:"nature"`
-	Flow       *rawFlow  `json:"flow"`
+	I          int      `json:"i"`
+	Skip       bool     `json:"skip"`
+	Event      *flexInt `json:"event"`
+	SameAs     *flexInt `json:"same_as"`
+	Title      string   `json:"title"`
+	Summary    string   `json:"summary"`
+	Category   string   `json:"category"`
+	Importance flexInt  `json:"importance"`
+	// Rel is per-user relevance; Relevance is the single-reader form, read
+	// as the primary user's when Rel is missing.
+	Rel       map[string]flexInt `json:"rel"`
+	Relevance flexInt            `json:"relevance"`
+	Country   string             `json:"country"`
+	City      string             `json:"city"`
+	Lat       flexFloat          `json:"lat"`
+	Lon       flexFloat          `json:"lon"`
+	Impact    string             `json:"impact"`
+	Mechanism string             `json:"mechanism"`
+	Nature    string             `json:"nature"`
+	Flow      *rawFlow           `json:"flow"`
 }
 
 type rawFlow struct {
@@ -126,6 +129,9 @@ func normalize(r *Result) {
 	}
 	r.Importance = clampInt(r.Importance, 1, 5)
 	r.Relevance = clampInt(r.Relevance, 0, 3)
+	for k, v := range r.Rel {
+		r.Rel[k] = clampInt(v, 0, 3)
+	}
 	if r.Nature != "opinion" {
 		r.Nature = "fact"
 	}
